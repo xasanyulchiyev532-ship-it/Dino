@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Odam yuguradi — Dino o'yini</title>
+<style>
+  :root { --bg:#f7f7f7; --fg:#535353; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; height:100%; background:linear-gradient(#bfe6ff, #ffffff) fixed; color:var(--fg);
+    font-family:"Courier New", monospace; transition:background .4s, color .4s; }
+  body { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:12px; user-select:none; }
+  h1 { font-size:18px; margin:0; letter-spacing:2px; font-weight:700; }
+  #wrap { width:100%; max-width:900px; }
+  canvas { width:100%; height:auto; display:block; touch-action:manipulation; }
+  .btns { display:flex; gap:10px; }
+  button { font-family:inherit; font-size:16px; padding:12px 22px; border:2px solid var(--fg);
+    background:#ffffff; color:var(--fg); border-radius:6px; cursor:pointer; }
+  button:active { background:var(--fg); color:var(--bg); }
+  .hint { font-size:13px; opacity:.75; text-align:center; max-width:640px; line-height:1.5; }
+  #imgStatus { font-size:12px; opacity:.6; }
+</style>
+</head>
+<body>
+<h1>ODAM YUGURADI</h1>
+<div id="wrap"><canvas id="c" width="1200" height="300"></canvas></div>
+<div class="btns">
+  <button id="jumpBtn">▲ Sakrash</button>
+  <button id="duckBtn">▼ Egilish</button>
+</div>
+<div class="hint">Boshlash / sakrash: <b>Space</b> yoki <b>↑</b> · Egilish: <b>↓</b> · Qayta boshlash: <b>Space</b> / <b>Enter</b> yoki ekranga bosing</div>
+<div id="imgStatus"></div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const SC = 2;                 // ichki o'lchov (1200x300 = 600x150 * 2)
+  const W = 600, H = 150, GROUND = 127;
+
+  /* ============ RASM YUKLASH ============
+     Rasmni shu HTML fayl yoniga "rasm" nomi bilan joylang:
+     rasm.png / rasm.jpg / rasm.jpeg / rasm.webp / rasm.img / rasm.gif
+     Topilmasa — oddiy chizilgan odam ko'rinadi. */
+  const candidates = ['rasm.png','rasm.jpg','rasm.jpeg','rasm.webp','rasm.img','rasm.gif','rasm.PNG','rasm.JPG','rasm.JPEG'];
+  let playerImg = null;
+  const status = document.getElementById('imgStatus');
+  (function loadImg(i) {
+    if (i >= candidates.length) { status.textContent = 'Rasm topilmadi — "rasm.png" (yoki rasm.jpg) faylini HTML yoniga qo\'ying.'; return; }
+    const im = new Image();
+    im.onload = () => { playerImg = im; status.textContent = 'Rasm yuklandi: ' + candidates[i]; };
+    im.onerror = () => loadImg(i + 1);
+    im.src = candidates[i];
+  })(0);
+
+  /* ============ HOLAT ============ */
+  const DAY   = { bg:'#dff3ff', fg:'#3b3b58', cloud:'#ffffff', sky1:'#6ec6ff', sky2:'#e6f7ff', ground:'#c98a4b', grass:'#4caf50', bump:'#a8683a' };
+  const NIGHT = { bg:'#10143a', fg:'#f1f1ff', cloud:'#3a3f7a', sky1:'#0b0f33', sky2:'#2a2f73', ground:'#5b4a8a', grass:'#2e7d6b', bump:'#7a66b3' };
+  const PALETTE = ['#2e9e3e','#e8453c','#f5a623','#8e44ad','#1e88e5','#e91e8c','#00a8a8'];
+  let colors = DAY;
+  let night = false;
+  let state = 'idle';           // idle | running | over
+  let speed, score, hi = +(localStorage.getItem('dinoHi') || 0), frame, nextObs, flashTimer;
+  let obstacles = [], clouds = [], groundBumps = [], stars = [];
+  const P = { x:30, y:0, w:70, hStand:78, hDuck:46, vy:0, jumping:false, ducking:false, fast:false, step:0 };
+
+  function reset() {
+    speed = 6; score = 0; frame = 0; flashTimer = 0;
+    obstacles = []; nextObs = 90;
+    P.y = GROUND - P.hStand; P.vy = 0; P.jumping = false; P.ducking = false; P.fast = false;
+    setNight(false);
+    if (!clouds.length) for (let i = 0; i < 4; i++) clouds.push({ x:Math.random()*W, y:15+Math.random()*50 });
+    if (!groundBumps.length) for (let i = 0; i < 30; i++) groundBumps.push({ x:Math.random()*W, y:GROUND+4+Math.random()*14, w:1+Math.random()*3 });
+    if (!stars.length) for (let i = 0; i < 18; i++) stars.push({ x:Math.random()*W, y:Math.random()*80, s:Math.random()<.5?1:2 });
+  }
+
+  function setNight(v) {
+    night = v;
+    colors = v ? NIGHT : DAY;
+    document.documentElement.style.setProperty('--bg', colors.bg);
+    document.documentElement.style.setProperty('--fg', colors.fg);
+  }
+
+  /* ============ OVOZ ============ */
+  let actx = null;
+  function beep(freq, dur, type='square', vol=.06) {
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = type; o.frequency.value = freq; g.gain.value = vol;
+      o.connect(g); g.connect(actx.destination);
+      o.start(); o.stop(actx.currentTime + dur);
+    } catch (e) {}
+  }
+
+  /* ============ BOSHQARUV ============ */
+  function jump() {
+    if (state === 'idle') { state = 'running'; reset(); }
+    else if (state === 'over') { if (performance.now() - overAt > 400) { state = 'running'; reset(); } return; }
+    if (!P.jumping && !P.ducking) { P.vy = -9.4; P.jumping = true; beep(660, .08); }
+  }
+  function setDuck(v) {
+    if (state !== 'running') return;
+    if (P.jumping) { P.fast = v; return; }
+    P.ducking = v;
+  }
+  let overAt = 0;
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); if (!e.repeat || state==='running') jump(); }
+    else if (e.code === 'ArrowDown') { e.preventDefault(); setDuck(true); }
+    else if (e.code === 'Enter' && state === 'over') jump();
+  });
+  window.addEventListener('keyup', e => {
+    if (e.code === 'ArrowDown') { P.fast = false; P.ducking = false; }
+  });
+  canvas.addEventListener('pointerdown', e => { e.preventDefault(); jump(); });
+  const jb = document.getElementById('jumpBtn'), db = document.getElementById('duckBtn');
+  jb.addEventListener('pointerdown', e => { e.preventDefault(); jump(); });
+  db.addEventListener('pointerdown', e => { e.preventDefault(); setDuck(true); });
+  ['pointerup','pointerleave','pointercancel'].forEach(ev => db.addEventListener(ev, () => { P.fast = false; P.ducking = false; }));
+
+  /* ============ TO'SIQLAR ============ */
+  function spawn() {
+    const canBird = score > 300 && Math.random() < .3;
+    if (canBird) {
+      const y = Math.random() < .5 ? 36 : 98;
+      obstacles.push({ type:'bird', x:W+10, y, w:42, h:28, flap:0, col:PALETTE[Math.floor(Math.random()*PALETTE.length)] });
+    } else {
+      const big = Math.random() < .5;
+      const count = Math.random() < .35 ? (score > 200 ? 3 : 2) : 1;
+      const cw = big ? 24 : 16, ch = big ? 50 : 36;
+      obstacles.push({ type:'cactus', x:W+10, w:cw*count + (count-1)*4, h:ch, y:GROUND-ch, cw, count, col:PALETTE[Math.floor(Math.random()*PALETTE.length)] });
+    }
+    const gap = speed * (28 + Math.random()*22) + 60;
+    nextObs = gap;
+  }
+
+  function drawCactus(o) {
+    ctx.fillStyle = o.col;
+    for (let i = 0; i < o.count; i++) {
+      const x = o.x + i*(o.cw+4), w = o.cw, h = o.h, y = o.y;
+      const st = Math.max(7, w*.38), sx = x + (w-st)/2;
+      ctx.beginPath(); ctx.roundRect(sx, y, st, h, 3); ctx.fill();
+      const armY = y + h*.32, armH = h*.28, aw = (w-st)/2 + 1;
+      ctx.beginPath(); ctx.roundRect(x, armY, aw+2, 4, 2); ctx.fill();
+      ctx.beginPath(); ctx.roundRect(x, armY-armH+4, 4, armH, 2); ctx.fill();
+      ctx.beginPath(); ctx.roundRect(x+w-aw-2, armY+8, aw+2, 4, 2); ctx.fill();
+      ctx.beginPath(); ctx.roundRect(x+w-4, armY+12-armH+4, 4, armH, 2); ctx.fill();
+    }
+  }
+  function drawBird(o) {
+    ctx.fillStyle = o.col;
+    const x = o.x, y = o.y, up = Math.floor(o.flap/8) % 2 === 0;
+    ctx.beginPath(); ctx.roundRect(x+8, y+11, 26, 9, 4); ctx.fill();   // tana
+    ctx.beginPath(); ctx.roundRect(x+28, y+6, 10, 8, 3); ctx.fill();   // bosh
+    ctx.beginPath(); ctx.moveTo(x+37, y+9); ctx.lineTo(x+45, y+11); ctx.lineTo(x+37, y+13); ctx.fill(); // tumshuq
+    ctx.beginPath(); ctx.moveTo(x+8, y+14); ctx.lineTo(x, y+10); ctx.lineTo(x+10, y+17); ctx.fill();     // dum
+    ctx.beginPath();
+    if (up) { ctx.moveTo(x+14, y+11); ctx.lineTo(x+22, y-2); ctx.lineTo(x+30, y+11); }
+    else    { ctx.moveTo(x+14, y+19); ctx.lineTo(x+22, y+30); ctx.lineTo(x+30, y+19); }
+    ctx.fill();
+  }
+
+  /* ============ ODAM CHIZISH ============ */
+  function playerBox() {
+    const h = P.ducking ? P.hDuck : P.hStand;
+    return { x:P.x, y: P.ducking ? GROUND - h : P.y, w: P.ducking ? 88 : P.w, h };
+  }
+  function drawPlayer() {
+    const b = playerBox();
+    if (playerImg) {
+      ctx.save();
+      if (P.ducking) {
+        ctx.drawImage(playerImg, b.x, b.y, b.w, b.h);
+      } else {
+        const s = Math.min(b.w / playerImg.width, b.h / playerImg.height);
+        const dw = playerImg.width * s, dh = playerImg.height * s;
+        // yugurganda ozgina "sakrab" turadi
+        const bob = (!P.jumping && state === 'running') ? (Math.floor(frame/5)%2 ? -1.5 : 0) : 0;
+        ctx.drawImage(playerImg, b.x + (b.w-dw)/2, b.y + b.h - dh + bob, dw, dh);
+      }
+      ctx.restore();
+    } else {
+      // zaxira: chizilgan odam
+      ctx.save(); ctx.fillStyle = colors.fg; ctx.strokeStyle = colors.fg; ctx.lineWidth = 3; ctx.lineCap = 'round';
+      const cx = b.x + b.w/2, ground = GROUND, leg = Math.floor(frame/5)%2;
+      if (P.ducking) {
+        ctx.beginPath(); ctx.arc(cx+14, ground-20, 6, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(cx+10, ground-14); ctx.lineTo(cx-14, ground-12); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(cx-14, ground-12); ctx.lineTo(cx-18, ground); ctx.moveTo(cx-8, ground-12); ctx.lineTo(cx-4, ground); ctx.stroke();
+      } else {
+        const top = b.y;
+        ctx.beginPath(); ctx.arc(cx, top+7, 7, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(cx, top+14); ctx.lineTo(cx, top+32); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(cx, top+18); ctx.lineTo(cx+(leg?10:-10), top+28); ctx.moveTo(cx, top+18); ctx.lineTo(cx+(leg?-10:10), top+26); ctx.stroke();
+        const l = P.jumping ? 0 : (leg ? 1 : -1);
+        ctx.beginPath(); ctx.moveTo(cx, top+32); ctx.lineTo(cx+10*l, top+P.hStand); ctx.moveTo(cx, top+32); ctx.lineTo(cx-10*l, top+P.hStand); ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  /* ============ YANGILASH ============ */
+  function collide(a, b) { return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y; }
+
+  function update() {
+    frame++;
+    // odam fizikasi
+    if (P.jumping) {
+      P.vy += P.fast ? 2.2 : .6;
+      P.y += P.vy * (P.fast ? 1.2 : 1);
+      if (P.y >= GROUND - P.hStand) { P.y = GROUND - P.hStand; P.vy = 0; P.jumping = false; P.ducking = P.fast; P.fast = false; }
+    }
+    // tezlik va ball
+    if (speed < 13) speed += .002;
+    score += speed * .1;
+    const sc = Math.floor(score);
+    if (sc > 0 && sc % 100 === 0 && sc !== lastMilestone) { lastMilestone = sc; flashTimer = 30; beep(880, .1); setTimeout(()=>beep(1100,.1),110); }
+    const wantNight = false;   // ekran doim yorug'
+    if (wantNight !== night) setNight(wantNight);
+    // to'siqlar
+    nextObs -= speed;
+    if (nextObs <= 0) spawn();
+    obstacles.forEach(o => { o.x -= speed; if (o.type === 'bird') { o.flap++; o.x -= 1.2; } });
+    obstacles = obstacles.filter(o => o.x + o.w > -20);
+    // bulutlar, yer
+    clouds.forEach(c => { c.x -= speed * .2; if (c.x < -50) { c.x = W + Math.random()*100; c.y = 15 + Math.random()*50; } });
+    groundBumps.forEach(g => { g.x -= speed; if (g.x < -5) { g.x = W + Math.random()*40; g.y = GROUND+4+Math.random()*14; } });
+    stars.forEach(s => { s.x -= speed * .05; if (s.x < 0) s.x = W; });
+    // to'qnashuv
+    const b = playerBox();
+    const pb = { x:b.x+14, y:b.y+6, w:b.w-28, h:b.h-10 };
+    for (const o of obstacles) {
+      if (collide(pb, { x:o.x+4, y:o.y+3, w:o.w-8, h:o.h-6 })) { gameOver(); break; }
+    }
+  }
+  let lastMilestone = 0;
+
+  function gameOver() {
+    state = 'over'; overAt = performance.now();
+    beep(180, .25, 'sawtooth', .08);
+    if (Math.floor(score) > hi) { hi = Math.floor(score); try { localStorage.setItem('dinoHi', hi); } catch(e){} }
+  }
+
+  /* ============ CHIZISH ============ */
+  function pad(n) { return String(n).padStart(5, '0'); }
+
+  function draw() {
+    ctx.setTransform(SC, 0, 0, SC, 0, 0);
+    const g = ctx.createLinearGradient(0, 0, 0, GROUND);
+    g.addColorStop(0, colors.sky1); g.addColorStop(1, colors.sky2);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+    if (night) { ctx.fillStyle = '#fff'; stars.forEach(s => ctx.fillRect(s.x, s.y, s.s, s.s)); }
+    // quyosh / oy
+    ctx.fillStyle = night ? '#fff6c7' : '#ffd23f';
+    ctx.beginPath(); ctx.arc(520, 34, night ? 12 : 15, 0, 7); ctx.fill();
+    if (night) { ctx.fillStyle = colors.sky2; ctx.beginPath(); ctx.arc(526, 30, 11, 0, 7); ctx.fill(); }
+    // bulutlar
+    ctx.fillStyle = colors.cloud;
+    clouds.forEach(c => {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(c.x + 12, c.y + 12, 9, 0, 7);
+      ctx.arc(c.x + 26, c.y + 7, 13, 0, 7);
+      ctx.arc(c.x + 42, c.y + 10, 11, 0, 7);
+      ctx.arc(c.x + 55, c.y + 14, 8, 0, 7);
+      ctx.rect(c.x + 12, c.y + 12, 43, 10);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(160,200,235,.35)';   // bulut ostidagi yengil soya
+      ctx.beginPath(); ctx.roundRect(c.x + 8, c.y + 19, 52, 4, 2); ctx.fill();
+    });
+    // yer
+    ctx.fillStyle = colors.ground; ctx.fillRect(0, GROUND, W, H - GROUND);
+    ctx.fillStyle = colors.grass;  ctx.fillRect(0, GROUND, W, 4);
+    ctx.fillStyle = colors.bump;
+    groundBumps.forEach(b => ctx.fillRect(b.x, b.y, b.w + 2, 2));
+    // to'siqlar
+    obstacles.forEach(o => o.type === 'cactus' ? drawCactus(o) : drawBird(o));
+    // odam
+    drawPlayer();
+    // ball
+    const blink = flashTimer > 0 && Math.floor(flashTimer/5)%2 === 0;
+    if (flashTimer > 0) flashTimer--;
+    ctx.font = 'bold 14px "Courier New", monospace'; ctx.textAlign = 'right';
+    ctx.fillStyle = colors.fg;
+    if (!blink) ctx.fillText(pad(Math.floor(score)), W-10, 20);
+    ctx.globalAlpha = .6; ctx.fillText('HI ' + pad(hi), W-80, 20); ctx.globalAlpha = 1;
+    ctx.textAlign = 'center';
+    if (state === 'idle') {
+      ctx.font = 'bold 15px "Courier New", monospace';
+      ctx.fillText('BOSHLASH UCHUN SPACE / EKRANGA BOSING', W/2, 60);
+    }
+    if (state === 'over') {
+      ctx.font = 'bold 20px "Courier New", monospace';
+      ctx.fillText('G A M E   O V E R', W/2, 55);
+      ctx.font = '26px "Courier New", monospace'; ctx.fillText('↻', W/2, 90);
+      ctx.font = '12px "Courier New", monospace'; ctx.fillText('Qayta boshlash: Space / Enter / bosing', W/2, 108);
+    }
+  }
+
+  /* ============ ASOSIY SIKL ============ */
+  let last = performance.now(), acc = 0;
+  function loop(t) {
+    acc += Math.min(100, t - last); last = t;
+    const step = 1000 / 60;
+    while (acc >= step) { if (state === 'running') update(); acc -= step; }
+    draw();
+    requestAnimationFrame(loop);
+  }
+  reset();
+  P.y = GROUND - P.hStand;
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
